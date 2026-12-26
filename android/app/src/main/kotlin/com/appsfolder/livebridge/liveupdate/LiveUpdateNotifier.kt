@@ -1891,8 +1891,8 @@ object LiveUpdateNotifier {
             context,
             mirrorChannel.id(convertedNotificationSound, convertedNotificationVibration)
         )
-            .setContentTitle(if (contentTitle == "Live update in progress") { if (NativeAppStrings.language(context) == "zh") "实时更新进行中" else NativeAppStrings.text(context, contentTitle, contentTitle, "Actualización en curso", "Live Update läuft") } else contentTitle)
-            .setContentText(if (contentText == "Live update in progress") { if (NativeAppStrings.language(context) == "zh") "实时更新进行中" else NativeAppStrings.text(context, contentText, contentText, "Actualización en curso", "Live Update läuft") } else contentText)
+            .setContentTitle(if (contentTitle == "Live update in progress") (if (NativeAppStrings.language(context) == "zh") "实时更新进行中" else NativeAppStrings.text(context, contentTitle, contentTitle, "Actualización en curso", "Live Update läuft")) else contentTitle)
+            .setContentText(if (contentText == "Live update in progress") (if (NativeAppStrings.language(context) == "zh") "实时更新进行中" else NativeAppStrings.text(context, contentText, contentText, "Actualización en curso", "Live Update läuft")) else contentText)
             .setSubText(appName)
             .setOnlyAlertOnce(true)
             .setOngoing(true)
@@ -2519,6 +2519,9 @@ object LiveUpdateNotifier {
                 val inTrigger = codeTriggerRanges.any {
                     it.first <= valueRange.first && valueRange.last <= it.last
                 }
+                if (isLikelyAccountSuffixCandidate(combinedLower, valueRange.first)) {
+                    continue
+                }
                 if (!inTrigger && isLikelyMoneyCandidate(
                         combinedLower,
                         valueRange.first,
@@ -2620,6 +2623,19 @@ object LiveUpdateNotifier {
             score -= 500
         }
         return score
+    }
+
+    private val accountSuffixPrefixPattern = Regex(
+        "(?:ending(?:\\s+in)?|smart\\s+access|card\\s+ending|account\\s+(?:no\\.?|number|#)|\\bbsb\\b|尾号|尾號|卡号|卡號|账户尾号|賬戶尾號)\\s*[:：#-]?\\s*$",
+        RegexOption.IGNORE_CASE
+    )
+
+    private fun isLikelyAccountSuffixCandidate(
+        textLower: String,
+        start: Int
+    ): Boolean {
+        val prefixStart = (start - 24).coerceAtLeast(0)
+        return accountSuffixPrefixPattern.containsMatchIn(textLower.substring(prefixStart, start))
     }
 
     private fun isLikelyPhoneCandidate(
@@ -2955,7 +2971,7 @@ object LiveUpdateNotifier {
     private fun compactVpnSpeed(speed: String): String {
         return speed
             .replace("/s", "", ignoreCase = true)
-            .replace(Regex("([KMGTkmgtкКмМгГтТ])i?B$"), "$1")
+            .replace(Regex("([KMGTкКмМгГтТ])i?b$", RegexOption.IGNORE_CASE)) { it.groupValues[1] }
             .replace("iB", "B")
     }
 
