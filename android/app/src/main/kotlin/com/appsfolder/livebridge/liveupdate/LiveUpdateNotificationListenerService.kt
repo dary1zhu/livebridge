@@ -7,12 +7,12 @@ import android.content.Context
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.os.SystemClock
 import android.provider.Settings
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.util.Log
-import androidx.core.app.NotificationManagerCompat
 import com.appsfolder.livebridge.liveupdate.networkspeed.NetworkSpeedController
 import kotlin.math.min
 
@@ -66,11 +66,9 @@ class LiveUpdateNotificationListenerService : NotificationListenerService() {
                     }
                     if (!prefs.getConverterEnabled()) {
                         refreshPolicy.invalidate()
-                        mainHandler.post { if (!destroyed) scheduleSnapshotSync() }
                         return@post
                     }
-                    val snapshots = activeNotifications?.toList()
-                        ?: throw IllegalStateException("Notification snapshot unavailable")
+                    val snapshots = activeNotifications?.toList() ?: return@post
                     reconcileSources(snapshots)
                     refreshPolicy.retain(snapshots.mapTo(mutableSetOf()) { it.key })
                     for (sbn in snapshots) {
@@ -81,14 +79,16 @@ class LiveUpdateNotificationListenerService : NotificationListenerService() {
                             )) continue
                         processSafely(sbn)
                     }
+                } catch (error: SecurityException) {
+                    Log.w(TAG, "Snapshot sync permission/bind lost", error)
+                    listenerConnected = false
+                    mainHandler.post { scheduleRebind("snapshot_sync_security") }
                 } catch (error: Throwable) {
                     Log.w(TAG, "Snapshot sync failed", error)
-                    listenerConnected = false
-                    mainHandler.post { scheduleRebind("snapshot_sync_failed") }
+                } finally {
+                    mainHandler.post { if (!destroyed && listenerConnected) scheduleSnapshotSync() }
                 }
-                mainHandler.post { if (!destroyed) scheduleSnapshotSync() }
             }
-            return
         }
     }
 
@@ -98,7 +98,7 @@ class LiveUpdateNotificationListenerService : NotificationListenerService() {
 
         if (!prefs.getConverterEnabled()) {
             LiveUpdateNotifier.clearRuntimeState()
-            NotificationManagerCompat.from(applicationContext).cancelAll()
+            cancelMirroredNotificationsOnly()
         }
 
         LiveUpdateNotifier.ensureChannel(applicationContext)
@@ -117,8 +117,7 @@ class LiveUpdateNotificationListenerService : NotificationListenerService() {
 
         if (!prefs.getConverterEnabled()) {
             LiveUpdateNotifier.clearRuntimeState()
-            NotificationManagerCompat.from(applicationContext).cancelAll()
-            scheduleSnapshotSync()
+            cancelMirroredNotificationsOnly()
             return
         }
 
@@ -192,9 +191,21 @@ class LiveUpdateNotificationListenerService : NotificationListenerService() {
         super.onDestroy()
     }
 
+    private fun cancelMirroredNotificationsOnly() {
+        runCatching {
+            val manager = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                ?: return@runCatching
+            manager.activeNotifications
+                ?.filter { LiveUpdateNotifier.isMirrorNotificationChannel(it.notification.channelId) }
+                ?.forEach { manager.cancel(it.tag, it.id) }
+        }.onFailure { error ->
+            Log.w(TAG, "Failed to cancel mirrored notifications", error)
+        }
+    }
+
     private fun isSourceNotificationActive(key: String): Boolean? {
         return try {
-            activeNotifications?.any { it.key == key } ?: false
+            activeNotifications?.any { it.key == key }
         } catch (_: Throwable) {
             null
         }
@@ -356,8 +367,15 @@ class LiveUpdateNotificationListenerService : NotificationListenerService() {
         if (!listenerConnected || snapshotSyncScheduled) {
             return
         }
+        val powerManager = getSystemService(Context.POWER_SERVICE) as? PowerManager
+        val interactive = powerManager?.isInteractive ?: true
+        val delayMs = if (!prefs.getConverterEnabled() || !interactive) {
+            SNAPSHOT_SYNC_IDLE_INTERVAL_MS
+        } else {
+            SNAPSHOT_SYNC_INTERVAL_MS
+        }
         snapshotSyncScheduled = true
-        mainHandler.postDelayed(snapshotSyncRunnable, SNAPSHOT_SYNC_INTERVAL_MS)
+        mainHandler.postDelayed(snapshotSyncRunnable, delayMs)
     }
 
     companion object {
@@ -379,7 +397,8 @@ class LiveUpdateNotificationListenerService : NotificationListenerService() {
         private const val INITIAL_REBIND_DELAY_MS = 1_000L
         private const val MAX_REBIND_DELAY_MS = 30_000L
         private const val MAX_REBIND_ATTEMPTS = 6
-        private const val SNAPSHOT_SYNC_INTERVAL_MS = 4_000L
+        private const val SNAPSHOT_SYNC_INTERVAL_MS = 6_000L
+        private const val SNAPSHOT_SYNC_IDLE_INTERVAL_MS = 15_000L
 
         fun requestRebindIfEnabled(context: Context, reason: String): Boolean {
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) {
