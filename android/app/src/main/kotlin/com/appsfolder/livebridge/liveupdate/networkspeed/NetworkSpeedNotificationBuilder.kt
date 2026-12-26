@@ -7,35 +7,46 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.os.Build
+import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import com.appsfolder.livebridge.MainActivity
 import com.appsfolder.livebridge.R
 import com.appsfolder.livebridge.liveupdate.ConverterPrefs
-import com.appsfolder.livebridge.liveupdate.WearOsLiveUpdatesPolicy
 import com.appsfolder.livebridge.liveupdate.NativeAppStrings
+import com.appsfolder.livebridge.liveupdate.WearOsLiveUpdatesPolicy
 
 class NetworkSpeedNotificationBuilder(
     private val context: Context
 ) {
+    private var lastChannelSignature: String? = null
+    private var lastChannelCheckedAtMs: Long = 0L
+
+    @Synchronized
     fun ensureChannel() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
             return
         }
 
-        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         val text = localizedText()
+        val signature = "${NativeAppStrings.language(context)}|${text.channelName}|${text.channelDescription}"
+        val now = SystemClock.elapsedRealtime()
+        if (signature == lastChannelSignature && now - lastChannelCheckedAtMs < CHANNEL_CHECK_INTERVAL_MS) {
+            return
+        }
+
+        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         val existing = manager.getNotificationChannel(CHANNEL_ID)
         if (existing != null) {
             val shouldUpdate =
                 existing.name?.toString() != text.channelName ||
                     existing.description != text.channelDescription
-            if (!shouldUpdate) {
-                return
+            if (shouldUpdate) {
+                existing.name = text.channelName
+                existing.description = text.channelDescription
+                manager.createNotificationChannel(existing)
             }
-
-            existing.name = text.channelName
-            existing.description = text.channelDescription
-            manager.createNotificationChannel(existing)
+            lastChannelSignature = signature
+            lastChannelCheckedAtMs = now
             return
         }
 
@@ -48,9 +59,12 @@ class NetworkSpeedNotificationBuilder(
                 description = text.channelDescription
                 setShowBadge(false)
                 setSound(null, null)
+                enableVibration(false)
                 lockscreenVisibility = Notification.VISIBILITY_SECRET
             }
         )
+        lastChannelSignature = signature
+        lastChannelCheckedAtMs = now
     }
 
     fun build(
@@ -105,9 +119,30 @@ class NetworkSpeedNotificationBuilder(
     }
 
     private fun localizedText() = LocalizedText(
-        notificationTitle = NativeAppStrings.text(context, "Network speed", "Скорость сети", "Velocidad de red", "Netzwerkgeschwindigkeit"),
-        channelName = NativeAppStrings.text(context, "Network speed monitor", "Монитор скорости сети", "Monitor de velocidad de red", "Netzwerkgeschwindigkeitsmonitor"),
-        channelDescription = NativeAppStrings.text(context, "Shows current network speed in the status bar", "Показывает текущую скорость сети в статус-баре", "Muestra la velocidad de red actual en la barra de estado", "Zeigt die aktuelle Netzwerkgeschwindigkeit in der Statusleiste an")
+        notificationTitle = NativeAppStrings.text(
+            context,
+            en = "Network speed",
+            ru = "Скорость сети",
+            es = "Velocidad de red",
+            de = "Netzwerkgeschwindigkeit",
+            zh = "实时网速"
+        ),
+        channelName = NativeAppStrings.text(
+            context,
+            en = "Network speed monitor",
+            ru = "Монитор скорости сети",
+            es = "Monitor de velocidad de red",
+            de = "Netzwerkgeschwindigkeitsmonitor",
+            zh = "实时网速监控"
+        ),
+        channelDescription = NativeAppStrings.text(
+            context,
+            en = "Shows current network speed in the status bar",
+            ru = "Показывает текущую скорость сети в статус-баре",
+            es = "Muestra la velocidad de red actual en la barra de estado",
+            de = "Zeigt die aktuelle Netzwerkgeschwindigkeit in der Statusleiste an",
+            zh = "在状态栏实时显示当前网络速度"
+        )
     )
 
     private data class LocalizedText(
@@ -118,5 +153,6 @@ class NetworkSpeedNotificationBuilder(
 
     companion object {
         const val CHANNEL_ID = "livebridge_network_speed"
+        private const val CHANNEL_CHECK_INTERVAL_MS = 60_000L
     }
 }
