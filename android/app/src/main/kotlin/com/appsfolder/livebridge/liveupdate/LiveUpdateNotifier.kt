@@ -1437,7 +1437,7 @@ object LiveUpdateNotifier {
         )
     }
 
-    private fun isMirrorNotificationChannel(channelId: String?): Boolean {
+    internal fun isMirrorNotificationChannel(channelId: String?): Boolean {
         val normalized = channelId?.trim().orEmpty()
         return normalized.isNotEmpty() &&
                 MirrorNotificationChannel.entries.any { it.matches(normalized) }
@@ -1596,13 +1596,29 @@ object LiveUpdateNotifier {
             MirrorNotificationChannel.MISCELLANEOUS -> MirrorChannelText(NativeAppStrings.text(context, base.name, base.name, "Otras conversiones", "Sonstige Umwandlungen"), NativeAppStrings.text(context, base.description, base.description, "Navegación, tiempo y otras conversiones", "Navigation, Wetter und andere Umwandlungen"))
             MirrorNotificationChannel.BYPASS -> MirrorChannelText(NativeAppStrings.text(context, base.name, base.name, "Aplicaciones que siempre se convierten", "Apps mit erzwungener Umwandlung"), NativeAppStrings.text(context, base.description, base.description, "Notificaciones de aplicaciones que omiten los filtros", "Benachrichtigungen von Apps ohne Regelfilter"))
         }
-        val effects = buildList {
-            if (audible) add(NativeAppStrings.text(context, "sound", "звук", "sonido", "Ton"))
-            if (vibrating) add(NativeAppStrings.text(context, "vibration", "вибрация", "vibración", "Vibration"))
+        val isChinese = NativeAppStrings.language(context) == "zh"
+        val finalBase = if (isChinese) {
+            when (channel) {
+                MirrorNotificationChannel.LEGACY -> MirrorChannelText("LiveBridge", "旧版转换通知渠道")
+                MirrorNotificationChannel.PROGRESS_NOTIFICATIONS -> MirrorChannelText("进度通知", "包含进度的转换通知")
+                MirrorNotificationChannel.OTP_CODES -> MirrorChannelText("验证码", "验证码识别与复制通知")
+                MirrorNotificationChannel.SMART_CONVERSIONS -> MirrorChannelText("智能转换", "打车、外卖等智能状态转换")
+                MirrorNotificationChannel.MEDIA_PLAYBACK -> MirrorChannelText("媒体播放", "转换后的媒体播放控制")
+                MirrorNotificationChannel.CALLS -> MirrorChannelText("通话", "带计时器的进行中通话")
+                MirrorNotificationChannel.NETWORK_CONNECTIONS -> MirrorChannelText("网络与连接", "VPN 与外接设备状态转换")
+                MirrorNotificationChannel.MISCELLANEOUS -> MirrorChannelText("其他转换", "导航、天气及其他状态转换")
+                MirrorNotificationChannel.BYPASS -> MirrorChannelText("始终转换的应用", "绕过规则过滤的应用通知")
+            }
+        } else {
+            localizedBase
         }
-        return if (effects.isEmpty()) localizedBase else MirrorChannelText(
-            name = "${localizedBase.name} (${effects.joinToString(", ")})",
-            description = localizedBase.description
+        val effects = buildList {
+            if (audible) add(if (isChinese) "声音" else NativeAppStrings.text(context, "sound", "звук", "sonido", "Ton"))
+            if (vibrating) add(if (isChinese) "振动" else NativeAppStrings.text(context, "vibration", "вибрация", "vibración", "Vibration"))
+        }
+        return if (effects.isEmpty()) finalBase else MirrorChannelText(
+            name = "${finalBase.name} (${effects.joinToString(", ")})",
+            description = finalBase.description
         )
     }
 
@@ -1875,8 +1891,8 @@ object LiveUpdateNotifier {
             context,
             mirrorChannel.id(convertedNotificationSound, convertedNotificationVibration)
         )
-            .setContentTitle(if (contentTitle == "Live update in progress") NativeAppStrings.text(context, contentTitle, contentTitle, "Actualización en curso", "Live Update läuft") else contentTitle)
-            .setContentText(if (contentText == "Live update in progress") NativeAppStrings.text(context, contentText, contentText, "Actualización en curso", "Live Update läuft") else contentText)
+            .setContentTitle(if (contentTitle == "Live update in progress") { if (NativeAppStrings.language(context) == "zh") "实时更新进行中" else NativeAppStrings.text(context, contentTitle, contentTitle, "Actualización en curso", "Live Update läuft") } else contentTitle)
+            .setContentText(if (contentText == "Live update in progress") { if (NativeAppStrings.language(context) == "zh") "实时更新进行中" else NativeAppStrings.text(context, contentText, contentText, "Actualización en curso", "Live Update läuft") } else contentText)
             .setSubText(appName)
             .setOnlyAlertOnce(true)
             .setOngoing(true)
@@ -1922,7 +1938,7 @@ object LiveUpdateNotifier {
                 }
         }
         applySmallIcon(context, builder, preferredSmallIcon)
-        preferredLargeIcon?.let(builder::setLargeIcon)
+        preferredLargeIcon?.let { builder.setLargeIcon(scaleBitmapBounded(it)) }
 
         if (requestPromoted) {
             builder.setRequestPromotedOngoing(true)
@@ -1933,19 +1949,7 @@ object LiveUpdateNotifier {
         }
 
         source.contentIntent?.let { sourceContentIntent ->
-            val proxyIntent = Intent(context, MirrorContentIntentReceiver::class.java)
-                .putExtra(MirrorContentIntentReceiver.EXTRA_SOURCE_KEY, sbn.key)
-                .putExtra(
-                    MirrorContentIntentReceiver.EXTRA_SOURCE_CONTENT_INTENT,
-                    sourceContentIntent
-                )
-            val proxyPendingIntent = PendingIntent.getBroadcast(
-                context,
-                mirrorIdForKey(sbn.key),
-                proxyIntent,
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-            )
-            builder.setContentIntent(proxyPendingIntent)
+            builder.setContentIntent(sourceContentIntent)
         }
         copySourceActions(
             context = context,
@@ -2022,7 +2026,6 @@ object LiveUpdateNotifier {
             )
         }
         if (smartShortTextOverride != null && !hasProgress) {
-            builder.setContentText(smartShortTextOverride)
             builder.setShortCriticalText(
                 limitIslandText(
                     smartShortTextOverride,
@@ -2087,9 +2090,13 @@ object LiveUpdateNotifier {
                 if (!MirrorNotificationChannel.entries.any { it.matches(sbn.notification.channelId) }) continue
                 val notification = sbn.notification
                 if ((notification.flags and Notification.FLAG_LOCAL_ONLY != 0) == localOnly) continue
-                applyWearOsBridging(notification, prefs)
-                notification.flags = notification.flags or Notification.FLAG_ONLY_ALERT_ONCE
-                manager.notify(sbn.tag, sbn.id, notification)
+                try {
+                    applyWearOsBridging(notification, prefs)
+                    notification.flags = notification.flags or Notification.FLAG_ONLY_ALERT_ONCE
+                    manager.notify(sbn.tag, sbn.id, notification)
+                } catch (error: Throwable) {
+                    Log.w(TAG, "Failed to update Wear OS bridging flag for id=${sbn.id}", error)
+                }
             }
         }
     }
@@ -2143,6 +2150,7 @@ object LiveUpdateNotifier {
                 mirrorKey = mirrorKey
             )
         } catch (error: Throwable) {
+            Log.w(TAG, "Promoted notify failed for $mirrorKey; retrying without promotion", error)
             val fallback = buildMirroredNotification(
                 context = context,
                 sbn = sbn,
@@ -2623,7 +2631,7 @@ object LiveUpdateNotifier {
         val windowEnd = (endExclusive + 28).coerceAtMost(textLower.length)
         val context = textLower.substring(windowStart, windowEnd)
         val hasPhoneMarker = Regex(
-            "(?:phone|mobile|telephone|tel\\.?|call|whatsapp|телефон|мобильн|звон|номер\\s+телефона|telefon|nomor\\s+(?:telepon|hp)|\\bcep\\b|aray[ıi]n|ça[ğg]r[ıi]\\s+merkez|m[üu][şs]teri\\s+hizmet)",
+            "(?:phone|mobile|telephone|tel\\.?|call|whatsapp|телефон|мобильн|звон|номер\\s+телефона|telefon|nomor\\s+(?:telepon|hp)|\\bcep\\b|aray[ıi]n|ça[ğg]r[ıi]\\s+merkez|m[üu][şs]teri\\s+hizmet|电话|手机|客服|热线|致电)",
             RegexOption.IGNORE_CASE
         ).containsMatchIn(context)
         val hasInternationalPrefix = textLower
@@ -2640,6 +2648,15 @@ object LiveUpdateNotifier {
         return packageName.lowercase(Locale.ROOT)
     }
 
+    private fun isOtpWordBoundaryBlocking(ch: Char): Boolean {
+        if (ch.isDigit()) return true
+        if (!ch.isLetter()) return false
+        val script = Character.UnicodeScript.of(ch.code)
+        return script != Character.UnicodeScript.HAN &&
+            script != Character.UnicodeScript.HIRAGANA &&
+            script != Character.UnicodeScript.KATAKANA
+    }
+
     private fun hasOtpTokenBoundaries(
         text: String,
         start: Int,
@@ -2647,9 +2664,8 @@ object LiveUpdateNotifier {
     ): Boolean {
         val left = if (start > 0) text[start - 1] else null
         val right = if (endExclusive < text.length) text[endExclusive] else null
-        val leftOk = left == null || !left.isLetterOrDigit()
-        val rightOk = right == null || !right.isLetterOrDigit()
-        return leftOk && rightOk
+        return (left == null || !isOtpWordBoundaryBlocking(left)) &&
+            (right == null || !isOtpWordBoundaryBlocking(right))
     }
 
     private fun extractEntityToken(combinedText: String, parserDictionary: LiveParserDictionary): String {
@@ -2936,18 +2952,25 @@ object LiveUpdateNotifier {
         return numericValue * multiplier
     }
 
+    private fun compactVpnSpeed(speed: String): String {
+        return speed
+            .replace("/s", "", ignoreCase = true)
+            .replace(Regex("([KMGTkmgtкКмМгГтТ])i?B$"), "$1")
+            .replace("iB", "B")
+    }
+
     private fun formatVpnOutgoingToken(speed: String?): String? {
         if (speed.isNullOrBlank()) {
             return null
         }
-        return "↑$speed"
+        return "↑${compactVpnSpeed(speed)}"
     }
 
     private fun formatVpnIncomingToken(speed: String?): String? {
         if (speed.isNullOrBlank()) {
             return null
         }
-        return "↓$speed"
+        return "↓${compactVpnSpeed(speed)}"
     }
 
     private fun extractDirectionalVpnSpeed(
@@ -3177,6 +3200,7 @@ object LiveUpdateNotifier {
         appPresentationOverride: AppPresentationOverride,
         otpMatch: OtpMatch
     ) {
+        val appContext = context.applicationContext
         val generation = synchronized(stateLock) {
             val nextGeneration = ++animationGenerationCounter
             otpAnimationGenerations[otpMatch.aggregateKey] = nextGeneration
@@ -3193,7 +3217,7 @@ object LiveUpdateNotifier {
         }
 
         scheduleOtpAnimationStep(
-            context = context,
+            context = appContext,
             manager = manager,
             sbn = sbn,
             appPresentationOverride = appPresentationOverride,
@@ -3204,7 +3228,7 @@ object LiveUpdateNotifier {
         )
 
         scheduleOtpAnimationStep(
-            context = context,
+            context = appContext,
             manager = manager,
             sbn = sbn,
             appPresentationOverride = appPresentationOverride,
@@ -3380,7 +3404,7 @@ object LiveUpdateNotifier {
         } ?: return
 
         scheduleSmartAnimationStep(
-            context = context,
+            context = context.applicationContext,
             manager = manager,
             aggregateKey = aggregateKey,
             generation = generationToStart
@@ -3573,6 +3597,18 @@ object LiveUpdateNotifier {
             parserDictionary.weatherConditionCloudPattern.containsMatchIn(text) -> "\u2601\ufe0f"
             else -> null
         }
+    }
+
+    private fun scaleBitmapBounded(src: Bitmap, maxPx: Int = 256): Bitmap {
+        val longest = maxOf(src.width, src.height)
+        if (longest <= 0 || longest <= maxPx) return src
+        val scale = maxPx.toFloat() / longest.toFloat()
+        return Bitmap.createScaledBitmap(
+            src,
+            (src.width * scale).toInt().coerceAtLeast(1),
+            (src.height * scale).toInt().coerceAtLeast(1),
+            true
+        )
     }
 
     private fun applySmallIcon(
@@ -4040,7 +4076,7 @@ object LiveUpdateNotifier {
     }
 
     private fun otpActionLabel(context: Context): String {
-        return NativeAppStrings.text(context, "Copy code", "Скопировать код", "Copiar código", "Code kopieren", "Kodu kopyala")
+        return if (NativeAppStrings.language(context) == "zh") "复制验证码" else NativeAppStrings.text(context, "Copy code", "Скопировать код", "Copiar código", "Code kopieren", "Kodu kopyala")
     }
 
     private fun copySourceActions(
@@ -4135,16 +4171,16 @@ object LiveUpdateNotifier {
         }
 
         val previousAction = pickByKeywords(
-            listOf("previous", "prev", "назад", "пред", "rewind", "⏮")
+            listOf("previous", "prev", "назад", "пред", "rewind", "⏮", "上一首", "上一曲")
         )
         val pauseAction = pickByKeywords(
-            listOf("pause", "пауза", "⏸")
+            listOf("pause", "пауза", "⏸", "暂停")
         )
         val playAction = pickByKeywords(
-            listOf("play", "играть", "воспроиз", "resume", "▶", "⏯")
+            listOf("play", "играть", "воспроиз", "resume", "▶", "⏯", "播放", "继续")
         )
         val nextAction = pickByKeywords(
-            listOf("next", "след", "skip", "forward", "⏭")
+            listOf("next", "след", "skip", "forward", "⏭", "下一首", "下一曲")
         )
 
         val centerAction = when (isPlaying) {
@@ -4159,18 +4195,18 @@ object LiveUpdateNotifier {
 
         val centerShortTitle = when {
             centerAction != null && centerAction == playAction ->
-                actionTitle(NativeAppStrings.text(context, "Play", "Play", "Reproducir", "Wiedergabe"), MEDIA_SYMBOL_PLAY)
+                actionTitle(if (NativeAppStrings.language(context) == "zh") "播放" else NativeAppStrings.text(context, "Play", "Play", "Reproducir", "Wiedergabe"), MEDIA_SYMBOL_PLAY)
 
             centerAction != null && centerAction == pauseAction ->
-                actionTitle(NativeAppStrings.text(context, "Pause", "Pause", "Pausar", "Pause"), MEDIA_SYMBOL_PAUSE)
+                actionTitle(if (NativeAppStrings.language(context) == "zh") "暂停" else NativeAppStrings.text(context, "Pause", "Pause", "Pausar", "Pause"), MEDIA_SYMBOL_PAUSE)
 
-            isPlaying == false -> actionTitle(NativeAppStrings.text(context, "Play", "Play", "Reproducir", "Wiedergabe"), MEDIA_SYMBOL_PLAY)
-            else -> actionTitle(NativeAppStrings.text(context, "Pause", "Pause", "Pausar", "Pause"), MEDIA_SYMBOL_PAUSE)
+            isPlaying == false -> actionTitle(if (NativeAppStrings.language(context) == "zh") "播放" else NativeAppStrings.text(context, "Play", "Play", "Reproducir", "Wiedergabe"), MEDIA_SYMBOL_PLAY)
+            else -> actionTitle(if (NativeAppStrings.language(context) == "zh") "暂停" else NativeAppStrings.text(context, "Pause", "Pause", "Pausar", "Pause"), MEDIA_SYMBOL_PAUSE)
         }
 
         val ordered = listOfNotNull(
             previousAction?.let {
-                MediaPreferredAction(it, actionTitle(NativeAppStrings.text(context, "Previous", "Previous", "Anterior", "Zurück"), MEDIA_SYMBOL_PREVIOUS))
+                MediaPreferredAction(it, actionTitle(if (NativeAppStrings.language(context) == "zh") "上一首" else NativeAppStrings.text(context, "Previous", "Previous", "Anterior", "Zurück"), MEDIA_SYMBOL_PREVIOUS))
             },
             centerAction?.let {
                 MediaPreferredAction(
@@ -4178,7 +4214,7 @@ object LiveUpdateNotifier {
                     shortTitle = centerShortTitle
                 )
             },
-            nextAction?.let { MediaPreferredAction(it, actionTitle(NativeAppStrings.text(context, "Next", "Next", "Siguiente", "Weiter"), MEDIA_SYMBOL_NEXT)) }
+            nextAction?.let { MediaPreferredAction(it, actionTitle(if (NativeAppStrings.language(context) == "zh") "下一首" else NativeAppStrings.text(context, "Next", "Next", "Siguiente", "Weiter"), MEDIA_SYMBOL_NEXT)) }
         )
         return if (ordered.size >= 2) ordered else emptyList()
     }
@@ -4218,7 +4254,7 @@ object LiveUpdateNotifier {
         } catch (_: Exception) {
             val title = titleOverride?.takeIf { it.isNotBlank() }
                 ?: frameworkAction.title?.toString()?.takeIf { it.isNotBlank() }
-                ?: NativeAppStrings.text(context, "Action", "Action", "Acción", "Aktion")
+                ?: if (NativeAppStrings.language(context) == "zh") "操作" else NativeAppStrings.text(context, "Action", "Action", "Acción", "Aktion")
             NotificationCompat.Action.Builder(
                 transparentActionIcon,
                 title,
@@ -4507,7 +4543,6 @@ object LiveUpdateNotifier {
             )
             val activeControllers = mediaSessionManager.getActiveSessions(componentName)
             activeControllers.firstOrNull { it.packageName == sourcePackageName }
-                ?: activeControllers.firstOrNull()
         } catch (_: Throwable) {
             null
         }
