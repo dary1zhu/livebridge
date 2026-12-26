@@ -3,7 +3,9 @@ package com.appsfolder.livebridge.liveupdate
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.drawable.AdaptiveIconDrawable
 import android.graphics.drawable.BitmapDrawable
+import android.graphics.drawable.Drawable
 import android.os.SystemClock
 import android.util.LruCache
 import androidx.core.graphics.drawable.IconCompat
@@ -15,6 +17,9 @@ internal object AppMetadataCache {
         override fun sizeOf(key: String, value: Bitmap): Int = value.allocationByteCount
     }
     private const val TTL_MS = 5 * 60_000L
+    private const val DEFAULT_LARGE_ICON_PX = 192
+    private const val MAX_LARGE_ICON_PX = 192
+    private const val MONOCHROME_ICON_PX = 96
 
     @Synchronized
     fun get(context: Context, packageName: String): Entry {
@@ -31,20 +36,55 @@ internal object AppMetadataCache {
         bitmaps.get(key)?.let { return it }
         return runCatching {
             val drawable = context.packageManager.getApplicationIcon(packageName)
-            val bitmap = if (drawable is BitmapDrawable && drawable.bitmap != null) {
-                drawable.bitmap
-            } else {
-                val width = drawable.intrinsicWidth.coerceIn(1, 512)
-                val height = drawable.intrinsicHeight.coerceIn(1, 512)
-                Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).also {
-                    val canvas = Canvas(it)
-                    drawable.setBounds(0, 0, width, height)
-                    drawable.draw(canvas)
-                }
-            }
+            val bitmap = renderDrawableBounded(drawable, DEFAULT_LARGE_ICON_PX, MAX_LARGE_ICON_PX)
             bitmaps.put(key, bitmap)
             bitmap
         }.getOrNull()
+    }
+
+    private fun loadMonochromeSmallIcon(context: Context, packageName: String): IconCompat? {
+        return runCatching {
+            val appIcon = context.packageManager.getApplicationIcon(packageName)
+            if (appIcon !is AdaptiveIconDrawable) return@runCatching null
+            val monochrome = appIcon.monochrome?.mutate() ?: return@runCatching null
+            // Adaptive icons use a 108dp canvas with a 72dp viewport (18dp safe margin per side).
+            val pad = (MONOCHROME_ICON_PX * 0.25f).toInt()
+            val bitmap = Bitmap.createBitmap(MONOCHROME_ICON_PX, MONOCHROME_ICON_PX, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(bitmap)
+            monochrome.setBounds(-pad, -pad, MONOCHROME_ICON_PX + pad, MONOCHROME_ICON_PX + pad)
+            monochrome.draw(canvas)
+            IconCompat.createWithBitmap(bitmap)
+        }.getOrNull()
+    }
+
+    private fun renderDrawableBounded(drawable: Drawable, defaultSize: Int, maxSize: Int): Bitmap {
+        if (drawable is BitmapDrawable && drawable.bitmap != null) {
+            val src = drawable.bitmap
+            val longest = maxOf(src.width, src.height)
+            if (longest <= maxSize) return src
+            val scale = maxSize.toFloat() / longest.toFloat()
+            val w = (src.width * scale).toInt().coerceAtLeast(1)
+            val h = (src.height * scale).toInt().coerceAtLeast(1)
+            return Bitmap.createScaledBitmap(src, w, h, true)
+        }
+        val rawW = drawable.intrinsicWidth
+        val rawH = drawable.intrinsicHeight
+        val (w, h) = if (rawW > 0 && rawH > 0) {
+            val longest = maxOf(rawW, rawH)
+            if (longest > maxSize) {
+                val scale = maxSize.toFloat() / longest.toFloat()
+                (rawW * scale).toInt().coerceAtLeast(1) to (rawH * scale).toInt().coerceAtLeast(1)
+            } else {
+                rawW to rawH
+            }
+        } else {
+            defaultSize to defaultSize
+        }
+        return Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also { bitmap ->
+            val canvas = Canvas(bitmap)
+            drawable.setBounds(0, 0, w, h)
+            drawable.draw(canvas)
+        }
     }
 
     class Entry(
@@ -59,14 +99,9 @@ internal object AppMetadataCache {
                 context.packageManager.getApplicationLabel(info).toString().ifBlank { packageName }
             }.getOrDefault(packageName)
         }
-        val smallIcon: IconCompat? by lazy {
-            runCatching {
-                val info = context.packageManager.getApplicationInfo(packageName, 0)
-                if (info.icon == 0) null else IconCompat.createWithResource(
-                    context.createPackageContext(packageName, 0).resources, packageName, info.icon
-                )
-            }.getOrNull()
-        }
+        // Returns null when the app has no Material You monochrome layer so LiveUpdateNotifier
+        // falls back to the source notification's monochrome small icon on Pixel/AOSP.
+        val smallIcon: IconCompat? by lazy { loadMonochromeSmallIcon(context, packageName) }
         val largeIcon: Bitmap? get() = largeIcon(context, packageName, key)
     }
 }
