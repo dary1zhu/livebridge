@@ -9,7 +9,6 @@ internal class OriginalRemovalPolicy {
         if (persistent) return false
         val history = histories[key]
         if (history != null && now < history.blockedUntil) {
-            history.blockedUntil = now + 60_000
             return false
         }
         val current = if (history == null || now - history.first >= 10_000) History(now, 0).also {
